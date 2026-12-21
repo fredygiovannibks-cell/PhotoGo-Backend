@@ -2,162 +2,164 @@
 
 namespace Tests\Feature\Api;
 
+use App\Models\PhotographerProfile;
 use App\Models\User;
-use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Hash;
-use Illuminate\Support\Facades\Schema;
 use Tests\TestCase;
 
 class AuthTest extends TestCase
 {
-    protected function setUp(): void
-    {
-        parent::setUp();
+    use RefreshDatabase;
 
-        Schema::dropIfExists('users');
-        Schema::create('users', function (Blueprint $table): void {
-            $table->increments('id_user');
-            $table->string('name');
-            $table->string('email')->unique();
-            $table->text('password');
-            $table->string('role');
-            $table->string('phone')->nullable();
-            $table->timestamp('created_at')->nullable();
-        });
-    }
-
-    public function test_user_can_register_with_valid_data(): void
+    public function test_client_can_register_and_receive_sanctum_token(): void
     {
         $response = $this->postJson('/api/register', [
-            'name' => 'Budi Santoso',
-            'email' => 'budi@example.com',
-            'password' => 'secret123',
+            'name' => 'Rina Client',
+            'email' => 'rina@photogo.test',
+            'password' => 'password123',
+            'role' => 'client',
             'phone' => '081234567890',
         ]);
 
         $response->assertStatus(201)
-            ->assertExactJson([
-                'status' => true,
-                'message' => 'Registrasi berhasil',
-                'data' => [
-                    'id_user' => 1,
-                    'name' => 'Budi Santoso',
-                    'email' => 'budi@example.com',
-                    'role' => 'client',
-                    'phone' => '081234567890',
-                ],
-            ]);
+            ->assertJsonPath('success', true)
+            ->assertJsonPath('data.token_type', 'Bearer')
+            ->assertJsonPath('data.user.email', 'rina@photogo.test')
+            ->assertJsonPath('data.user.role', 'client')
+            ->assertJsonPath('data.photographer_profile', null);
 
-        $user = User::where('email', 'budi@example.com')->first();
-        $this->assertNotNull($user);
-        $this->assertSame('client', $user->role);
-        $this->assertTrue(Hash::check('secret123', $user->password));
-        $this->assertNotNull($user->created_at);
+        $this->assertNotEmpty($response->json('data.token'));
+        $this->assertDatabaseHas('users', [
+            'email' => 'rina@photogo.test',
+            'role' => 'client',
+            'is_active' => 1,
+        ]);
+        $this->assertDatabaseCount('photographer_profiles', 0);
     }
 
-    public function test_user_can_register_without_phone(): void
+    public function test_photographer_register_creates_pending_profile(): void
     {
         $response = $this->postJson('/api/register', [
-            'name' => 'Siti Aminah',
-            'email' => 'siti@example.com',
-            'password' => 'secret123',
+            'name' => 'Dito Studio',
+            'email' => 'dito@photogo.test',
+            'password' => 'password123',
+            'role' => 'photographer',
         ]);
 
         $response->assertStatus(201)
-            ->assertJson([
-                'status' => true,
-                'message' => 'Registrasi berhasil',
-                'data' => [
-                    'name' => 'Siti Aminah',
-                    'email' => 'siti@example.com',
-                    'role' => 'client',
-                    'phone' => null,
-                ],
-            ]);
+            ->assertJsonPath('success', true)
+            ->assertJsonPath('data.user.role', 'photographer')
+            ->assertJsonPath('data.photographer_profile.verification_status', 'pending');
+
+        $this->assertDatabaseHas('photographer_profiles', [
+            'user_id' => $response->json('data.user.id'),
+            'verification_status' => 'pending',
+        ]);
     }
 
-    public function test_register_validates_required_and_unique_fields(): void
+    public function test_register_validates_inputs(): void
     {
-        User::create([
-            'name' => 'Existing User',
-            'email' => 'existing@example.com',
-            'password' => Hash::make('secret123'),
-            'role' => 'client',
-            'phone' => null,
-        ]);
+        User::factory()->create(['email' => 'taken@photogo.test']);
 
         $response = $this->postJson('/api/register', [
             'name' => '',
-            'email' => 'existing@example.com',
-            'password' => '123',
+            'email' => 'taken@photogo.test',
+            'password' => 'short',
+            'role' => 'admin',
         ]);
 
         $response->assertStatus(422)
-            ->assertJsonValidationErrors(['name', 'email', 'password']);
+            ->assertJsonValidationErrors(['name', 'email', 'password', 'role']);
     }
 
-    public function test_user_can_login_with_valid_credentials(): void
+    public function test_active_user_can_login_and_receive_verification_status(): void
     {
-        $user = User::create([
-            'name' => 'Andi Photographer',
-            'email' => 'andi@example.com',
+        $user = User::factory()->create([
+            'email' => 'photographer@photogo.test',
             'password' => Hash::make('password123'),
             'role' => 'photographer',
-            'phone' => '089876543210',
+            'is_active' => true,
+        ]);
+
+        PhotographerProfile::create([
+            'user_id' => $user->id,
+            'verification_status' => 'verified',
         ]);
 
         $response = $this->postJson('/api/login', [
-            'email' => 'andi@example.com',
+            'email' => 'photographer@photogo.test',
             'password' => 'password123',
         ]);
 
         $response->assertStatus(200)
-            ->assertExactJson([
-                'status' => true,
-                'message' => 'Login berhasil',
-                'data' => [
-                    'id_user' => $user->id_user,
-                    'name' => 'Andi Photographer',
-                    'email' => 'andi@example.com',
-                    'role' => 'photographer',
-                    'phone' => '089876543210',
-                ],
-            ]);
+            ->assertJsonPath('success', true)
+            ->assertJsonPath('data.verification_status', 'verified')
+            ->assertJsonPath('data.user.id', $user->id);
+        $this->assertNotEmpty($response->json('data.token'));
     }
 
-    public function test_login_fails_with_invalid_password(): void
+    public function test_inactive_user_cannot_login(): void
     {
-        User::create([
-            'name' => 'Andi Photographer',
-            'email' => 'andi@example.com',
+        User::factory()->create([
+            'email' => 'inactive@photogo.test',
             'password' => Hash::make('password123'),
-            'role' => 'photographer',
-            'phone' => null,
+            'is_active' => false,
         ]);
 
         $response = $this->postJson('/api/login', [
-            'email' => 'andi@example.com',
-            'password' => 'wrongpassword',
-        ]);
-
-        $response->assertStatus(401)
-            ->assertExactJson([
-                'status' => false,
-                'message' => 'Email atau password salah',
-            ]);
-    }
-
-    public function test_login_fails_when_user_not_found(): void
-    {
-        $response = $this->postJson('/api/login', [
-            'email' => 'unknown@example.com',
+            'email' => 'inactive@photogo.test',
             'password' => 'password123',
         ]);
 
+        $response->assertStatus(403)
+            ->assertJsonPath('success', false);
+    }
+
+    public function test_login_fails_with_wrong_credentials(): void
+    {
+        User::factory()->create([
+            'email' => 'user@photogo.test',
+            'password' => Hash::make('password123'),
+        ]);
+
+        $response = $this->postJson('/api/login', [
+            'email' => 'user@photogo.test',
+            'password' => 'wrongpass',
+        ]);
+
         $response->assertStatus(401)
-            ->assertExactJson([
-                'status' => false,
-                'message' => 'Email atau password salah',
-            ]);
+            ->assertJsonPath('success', false);
+    }
+
+    public function test_authenticated_user_can_fetch_me_and_logout(): void
+    {
+        $user = User::factory()->create([
+            'role' => 'photographer',
+        ]);
+        PhotographerProfile::create([
+            'user_id' => $user->id,
+            'verification_status' => 'pending',
+        ]);
+
+        $token = $user->createToken('photogo-app')->plainTextToken;
+
+        $this->withToken($token)
+            ->getJson('/api/me')
+            ->assertStatus(200)
+            ->assertJsonPath('data.id', $user->id)
+            ->assertJsonPath('data.photographer_profile.verification_status', 'pending');
+
+        $this->withToken($token)
+            ->postJson('/api/logout')
+            ->assertStatus(200)
+            ->assertJsonPath('success', true);
+
+        $this->assertDatabaseCount('personal_access_tokens', 0);
+        $this->app['auth']->forgetGuards();
+
+        $this->withToken($token)
+            ->getJson('/api/me')
+            ->assertStatus(401);
     }
 }

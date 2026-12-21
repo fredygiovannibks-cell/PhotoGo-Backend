@@ -2,44 +2,18 @@
 
 namespace App\Models;
 
-// use Illuminate\Contracts\Auth\MustVerifyEmail;
 use Database\Factories\UserFactory;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
+use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Database\Eloquent\Relations\HasOne;
 use Illuminate\Foundation\Auth\User as Authenticatable;
 use Illuminate\Notifications\Notifiable;
+use Laravel\Sanctum\HasApiTokens;
 
 class User extends Authenticatable
 {
     /** @use HasFactory<UserFactory> */
-    use HasFactory, Notifiable;
-
-    /**
-     * The table associated with the model.
-     *
-     * @var string
-     */
-    protected $table = 'users';
-
-    /**
-     * The primary key associated with the table.
-     *
-     * @var string
-     */
-    protected $primaryKey = 'id_user';
-
-    /**
-     * The name of the "updated at" column.
-     *
-     * @var string|null
-     */
-    const UPDATED_AT = null;
-
-    /**
-     * Indicates if the model should be timestamped.
-     *
-     * @var bool
-     */
-    public $timestamps = false;
+    use HasApiTokens, HasFactory, Notifiable;
 
     /**
      * The attributes that are mass assignable.
@@ -52,6 +26,8 @@ class User extends Authenticatable
         'password',
         'role',
         'phone',
+        'avatar_url',
+        'is_active',
     ];
 
     /**
@@ -71,8 +47,64 @@ class User extends Authenticatable
     protected function casts(): array
     {
         return [
-            'created_at' => 'datetime',
             'password' => 'hashed',
+            'is_active' => 'boolean',
         ];
+    }
+
+    /**
+     * Get the photographer profile owned by this user.
+     */
+    public function photographerProfile(): HasOne
+    {
+        return $this->hasOne(PhotographerProfile::class, 'user_id');
+    }
+
+    /**
+     * Get the bookings made by this user as a client.
+     */
+    public function clientBookings(): HasMany
+    {
+        return $this->hasMany(Booking::class, 'client_id');
+    }
+
+    /**
+     * Get the conversations where this user is the client.
+     */
+    public function clientConversations(): HasMany
+    {
+        return $this->hasMany(Conversation::class, 'client_id');
+    }
+
+    /**
+     * Get the conversations where this user is the photographer.
+     */
+    public function photographerConversations(): HasMany
+    {
+        return $this->hasMany(Conversation::class, 'photographer_id');
+    }
+
+    /**
+     * Get the messages sent by this user.
+     */
+    public function sentMessages(): HasMany
+    {
+        return $this->hasMany(Message::class, 'sender_id');
+    }
+
+    /**
+     * Get the photo deliveries uploaded by this user.
+     */
+    public function uploadedPhotoDeliveries(): HasMany
+    {
+        return $this->hasMany(PhotoDelivery::class, 'uploaded_by');
+    }
+
+    /**
+     * Get the reviews written by this user as a client.
+     */
+    public function reviews(): HasMany
+    {
+        return $this->hasMany(Review::class, 'client_id');
     }
 }

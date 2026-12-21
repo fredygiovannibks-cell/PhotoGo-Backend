@@ -3,124 +3,109 @@
 namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
+use App\Http\Requests\Api\Auth\LoginRequest;
+use App\Http\Requests\Api\Auth\RegisterRequest;
+use App\Models\PhotographerProfile;
 use App\Models\User;
+use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 
 class AuthController extends Controller
 {
-    public function register(Request $request)
+    /**
+     * Register a new user and return a Sanctum access token.
+     */
+    public function register(RegisterRequest $request): JsonResponse
     {
-        $data = $request->validate([
-            'name'     => 'required|string|max:120',
-            'email'    => 'required|email|unique:users,email',
-            'password' => 'required|string|min:6',
-            'role'     => 'required|in:client,photographer,admin',
-            'phone'    => 'nullable|string|max:25',
-        ]);
+        $validated = $request->validated();
 
-        return DB::transaction(function () use ($data) {
+        $result = DB::transaction(function () use ($validated): array {
             $user = User::create([
-                'name'     => $data['name'],
-                'email'    => $data['email'],
-                'password' => Hash::make($data['password']),
-                'role'     => $data['role'],
-                'phone'    => $data['phone'] ?? null,
+                'name' => $validated['name'],
+                'email' => $validated['email'],
+                'password' => Hash::make($validated['password']),
+                'role' => $validated['role'],
+                'phone' => $validated['phone'] ?? null,
+                'is_active' => true,
             ]);
 
-            $userId = (int) ($user->id_user ?? $user->getKey());
-            $profileId = null;
+            $photographerProfile = null;
 
             if ($user->role === 'photographer') {
-                $profileId = $this->ensurePhotographerProfile($userId);
+                $photographerProfile = PhotographerProfile::create([
+                    'user_id' => $user->id,
+                    'verification_status' => 'pending',
+                    'avg_rating' => 0,
+                    'review_count' => 0,
+                    'held_balance' => 0,
+                    'available_balance' => 0,
+                    'pending_payout' => 0,
+                ]);
             }
 
-            $payloadUser = [
-                'id_user'    => $userId,
-                'user_id'    => $userId,
-                'name'       => $user->name,
-                'email'      => $user->email,
-                'phone'      => $user->phone,
-                'role'       => $user->role,
-                'profile_id' => $profileId,
+            $token = $user->createToken('photogo-app')->plainTextToken;
+            $user->setRelation('photographerProfile', $photographerProfile);
+
+            return [
+                'token' => $token,
+                'token_type' => 'Bearer',
+                'user' => $user,
+                'photographer_profile' => $photographerProfile,
             ];
-
-            return response()->json([
-                'success'    => true,
-                'message'    => 'Registrasi berhasil',
-                'user_id'    => $userId,
-                'user_name'  => $user->name,
-                'role'       => $user->role,
-                'profile_id' => $profileId,
-                'user'       => $payloadUser,
-                'data'       => $payloadUser,
-            ], 201);
         });
+
+        return $this->successResponse($result, 'Registrasi berhasil', 201);
     }
 
-    public function login(Request $request)
+    /**
+     * Authenticate an active user and return a Sanctum access token.
+     */
+    public function login(LoginRequest $request): JsonResponse
     {
-        $request->validate([
-            'email'    => 'required|email',
-            'password' => 'required|string',
-        ]);
+        $validated = $request->validated();
 
-        $user = User::where('email', $request->email)->first();
-
-        if (!$user || !Hash::check($request->password, $user->password)) {
-            return response()->json([
-                'success' => false,
-                'message' => 'Email atau kata sandi salah',
-            ], 401);
-        }
-
-        $userId = (int) ($user->id_user ?? $user->getKey());
-        $profileId = null;
-
-        if ($user->role === 'photographer') {
-            $profileId = $this->ensurePhotographerProfile($userId);
-        }
-
-        $payloadUser = [
-            'id_user'    => $userId,
-            'user_id'    => $userId,
-            'name'       => $user->name,
-            'email'      => $user->email,
-            'phone'      => $user->phone,
-            'role'       => $user->role,
-            'profile_id' => $profileId,
-        ];
-
-        return response()->json([
-            'success'    => true,
-            'message'    => 'Login berhasil',
-            'user_id'    => $userId,
-            'user_name'  => $user->name,
-            'role'       => $user->role,
-            'profile_id' => $profileId,
-            'user'       => $payloadUser,
-            'data'       => $payloadUser,
-        ], 200);
-    }
-
-    private function ensurePhotographerProfile(int $userId): int
-    {
-        $existing = DB::table('photographer_profiles')
-            ->where('id_user', $userId)
+        $user = User::with('photographerProfile')
+            ->where('email', $validated['email'])
             ->first();
 
-        if ($existing) {
-            return (int) ($existing->id_profile ?? $existing->id);
+        if (! $user || ! Hash::check($validated['password'], $user->password)) {
+            return $this->errorResponse('Email atau password salah.', 401);
         }
 
-        return (int) DB::table('photographer_profiles')->insertGetId([
-            'id_user'          => $userId,
-            'bio'              => 'Fotografer baru di PhotoGo.',
-            'city'             => 'Bengkalis',
-            'rating'           => 0.0,
-            'total_reviews'    => 0,
-            'experience_years' => 0,
-        ]);
+        if (! $user->is_active) {
+            return $this->errorResponse('Akun Anda tidak aktif.', 403);
+        }
+
+        $token = $user->createToken('photogo-app')->plainTextToken;
+
+        return $this->successResponse([
+            'token' => $token,
+            'token_type' => 'Bearer',
+            'user' => $user,
+            'verification_status' => $user->photographerProfile?->verification_status,
+            'photographer_profile' => $user->photographerProfile,
+        ], 'Login berhasil', 200);
+    }
+
+    /**
+     * Get the currently authenticated user profile.
+     */
+    public function me(Request $request): JsonResponse
+    {
+        $user = $request->user()->load('photographerProfile');
+
+        return $this->successResponse($user, 'Profil pengguna berhasil diambil', 200);
+    }
+
+    /**
+     * Revoke the current access token.
+     */
+    public function logout(Request $request): JsonResponse
+    {
+        $request->user()->currentAccessToken()?->delete();
+
+        return $this->successResponse(null, 'Logout berhasil', 200);
     }
 }
