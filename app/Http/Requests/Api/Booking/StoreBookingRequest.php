@@ -27,6 +27,7 @@ class StoreBookingRequest extends FormRequest
             'package_id' => ['required', 'integer', 'exists:packages,id'],
             'scheduled_at' => ['required', 'date'],
             'location_address' => ['nullable', 'string', 'max:500'],
+            'promo_code' => ['nullable', 'string', 'max:50'],
         ];
     }
 }

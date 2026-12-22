@@ -271,6 +271,8 @@ class PhotographerController extends Controller
         $validated = $request->validate([
             'status' => ['required', 'string', 'in:confirmed,cancelled,in_progress,delivered,completed'],
             'rejection_reason' => ['nullable', 'string', 'max:500'],
+            'cancel_reason' => ['nullable', 'string', 'max:500'],
+            'reason' => ['nullable', 'string', 'max:500'],
         ]);
 
         $booking = Booking::query()
@@ -282,9 +284,24 @@ class PhotographerController extends Controller
             return $this->errorResponse('Pesanan tidak ditemukan untuk profil fotografer ini.', 404);
         }
 
-        $booking->update([
+        $reason = $validated['rejection_reason']
+            ?? $validated['cancel_reason']
+            ?? $validated['reason']
+            ?? null;
+
+        $updateData = [
             'status' => $validated['status'],
-        ]);
+        ];
+
+        if ($validated['status'] === 'cancelled') {
+            $updateData['rejection_reason'] = ! blank($reason)
+                ? trim((string) $reason)
+                : null;
+        } elseif ($validated['status'] === 'confirmed') {
+            $updateData['rejection_reason'] = null;
+        }
+
+        $booking->update($updateData);
 
         return $this->successResponse(
             $booking->fresh(),

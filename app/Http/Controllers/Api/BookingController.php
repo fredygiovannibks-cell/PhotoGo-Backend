@@ -115,6 +115,17 @@ class BookingController extends Controller
                 );
             }
 
+            $packagePrice = (int) $package->price;
+            $serviceFee = 15000;
+            $discount = 0;
+
+            $promoCode = strtoupper(trim((string) ($validated['promo_code'] ?? '')));
+            if ($promoCode === 'WISUDAGO') {
+                $discount = 50000;
+            }
+
+            $finalTotal = max(0, $packagePrice + $serviceFee - $discount);
+
             $booking = Booking::create([
                 'booking_code' => $this->generateUniqueBookingCode(),
                 'client_id' => $client->id,
@@ -123,7 +134,7 @@ class BookingController extends Controller
                 'scheduled_at' => $scheduledAt,
                 'end_at' => $endAt,
                 'location_address' => $validated['location_address'] ?? null,
-                'total_amount' => $package->price,
+                'total_amount' => $finalTotal,
                 'status' => 'pending_payment',
             ]);
 
@@ -181,7 +192,18 @@ class BookingController extends Controller
             return $this->errorResponse('Booking dengan status saat ini tidak dapat dibatalkan.', 409);
         }
 
-        return DB::transaction(function () use ($id): JsonResponse {
+        $validated = $request->validate([
+            'rejection_reason' => ['nullable', 'string', 'max:500'],
+            'cancel_reason' => ['nullable', 'string', 'max:500'],
+            'reason' => ['nullable', 'string', 'max:500'],
+        ]);
+
+        $reason = $validated['rejection_reason']
+            ?? $validated['cancel_reason']
+            ?? $validated['reason']
+            ?? null;
+
+        return DB::transaction(function () use ($id, $reason): JsonResponse {
             $lockedBooking = Booking::query()
                 ->whereKey($id)
                 ->lockForUpdate()
@@ -214,13 +236,17 @@ class BookingController extends Controller
                     ->update(['status' => 'refunded']);
             }
 
-            $lockedBooking->update([
-                'status' => 'cancelled',
-            ]);
+            $updateData = ['status' => 'cancelled'];
+            if (! blank($reason)) {
+                $updateData['rejection_reason'] = trim((string) $reason);
+            }
+
+            $lockedBooking->update($updateData);
 
             return $this->successResponse($lockedBooking->fresh(), 'Booking berhasil dibatalkan', 200);
         });
     }
+
     /**
      * Generate a unique human-readable booking code.
      */

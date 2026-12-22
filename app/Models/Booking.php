@@ -49,6 +49,7 @@ class Booking extends Model
         'location_address',
         'total_amount',
         'status',
+        'rejection_reason',
     ];
 
     /**
